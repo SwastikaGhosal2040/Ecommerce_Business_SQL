@@ -1,185 +1,176 @@
 -- =====================================================================
--- 03_tests.sql : data-integrity tests and statistical tests
+-- 03_tests.sql : data-integrity tests and statistical tests (MySQL 8.0)
 --
--- Run after 05_views_functions.sql:
---   psql -d olist -v ON_ERROR_STOP=1 -f 03_tests.sql
---
--- Part A ends with an error if any integrity test fails, so the exit code
--- can be used in automation.
+-- Run after 05_views_functions.sql. Every row of part A should say PASS.
 -- =====================================================================
 
-\set ON_ERROR_STOP on
-SET client_min_messages = warning;
-\pset footer off
+USE olist;
 
-DROP TABLE IF EXISTS os, test_results;
-CREATE TEMP TABLE os AS SELECT * FROM order_summary;
-CREATE TEMP TABLE test_results (
-    id       INT GENERATED ALWAYS AS IDENTITY,
-    test     TEXT,
-    expected NUMERIC,
-    actual   NUMERIC
-);
+-- ===== A. DATA-INTEGRITY TESTS =======================================
+-- "totals" reads the view once and keeps every number the tests need.
+WITH totals AS (
+    SELECT COUNT(*)                 AS all_orders,
+           COUNT(DISTINCT order_id) AS unique_orders,
+           SUM(revenue)             AS revenue,
+           SUM(freight)             AS freight,
+           SUM(payment_value)       AS payments,
+           SUM(CASE WHEN revenue IS NOT NULL AND payment_value IS NOT NULL THEN 1 ELSE 0 END) AS paid_with_items,
+           SUM(CASE WHEN ABS(payment_value - revenue - freight) > 1 THEN 1 ELSE 0 END)        AS payment_gaps,
+           SUM(CASE WHEN delivery_days < 0 THEN 1 ELSE 0 END)                                 AS negative_days
+    FROM order_summary
+),
+tests AS (
+    SELECT 1 AS id, 'rows: orders' AS test, 99441 AS expected, (SELECT COUNT(*) FROM orders) AS actual
+    UNION ALL SELECT 2, 'rows: order_items',    112650,  (SELECT COUNT(*) FROM order_items)
+    UNION ALL SELECT 3, 'rows: order_payments', 103886,  (SELECT COUNT(*) FROM order_payments)
+    UNION ALL SELECT 4, 'rows: order_reviews',  99224,   (SELECT COUNT(*) FROM order_reviews)
+    UNION ALL SELECT 5, 'rows: customers',      99441,   (SELECT COUNT(*) FROM customers)
+    UNION ALL SELECT 6, 'rows: products',       32951,   (SELECT COUNT(*) FROM products)
+    UNION ALL SELECT 7, 'rows: sellers',        3095,    (SELECT COUNT(*) FROM sellers)
+    UNION ALL SELECT 8, 'rows: geolocation',    1000163, (SELECT COUNT(*) FROM geolocation)
 
-\echo
-\echo ===== A. DATA-INTEGRITY TESTS =====
-
--- Row counts against DATA_PROFILE.md
-INSERT INTO test_results (test, expected, actual) VALUES
-    ('rows: orders',         99441,   (SELECT COUNT(*) FROM orders)),
-    ('rows: order_items',    112650,  (SELECT COUNT(*) FROM order_items)),
-    ('rows: order_payments', 103886,  (SELECT COUNT(*) FROM order_payments)),
-    ('rows: order_reviews',  99224,   (SELECT COUNT(*) FROM order_reviews)),
-    ('rows: customers',      99441,   (SELECT COUNT(*) FROM customers)),
-    ('rows: products',       32951,   (SELECT COUNT(*) FROM products)),
-    ('rows: sellers',        3095,    (SELECT COUNT(*) FROM sellers)),
-    ('rows: geolocation',    1000163, (SELECT COUNT(*) FROM geolocation));
-
--- Relationships and business rules
-INSERT INTO test_results (test, expected, actual) VALUES
-    ('orders with no items', 775,
+    -- Relationships and business rules
+    UNION ALL SELECT 9, 'orders with no items', 775,
         (SELECT COUNT(*) FROM orders o
-         WHERE NOT EXISTS (SELECT 1 FROM order_items i WHERE i.order_id = o.order_id))),
-    ('items whose order does not exist', 0,
+         LEFT JOIN order_items i ON i.order_id = o.order_id WHERE i.order_id IS NULL)
+    UNION ALL SELECT 10, 'items whose order does not exist', 0,
         (SELECT COUNT(*) FROM order_items i
-         WHERE NOT EXISTS (SELECT 1 FROM orders o WHERE o.order_id = i.order_id))),
-    ('distinct customer_unique_id', 96096,
-        (SELECT COUNT(DISTINCT customer_unique_id) FROM customers)),
-    ('products with no category', 610,
-        (SELECT COUNT(*) FROM products WHERE product_category_name IS NULL)),
-    ('orders with both items and payments', 98665,
-        (SELECT COUNT(*) FROM os WHERE revenue IS NOT NULL AND payment_value IS NOT NULL)),
-    ('orders where payment differs from price + freight by > R$1', 249,
-        (SELECT COUNT(*) FROM os WHERE ABS(payment_value - revenue - freight) > 1)),
-    ('exact duplicate geolocation rows', 261831,
-        (SELECT COUNT(*) FROM geolocation)
-        - (SELECT COUNT(*) FROM (SELECT DISTINCT * FROM geolocation) d));
+         LEFT JOIN orders o ON o.order_id = i.order_id WHERE o.order_id IS NULL)
+    UNION ALL SELECT 11, 'distinct customer_unique_id', 96096,
+        (SELECT COUNT(DISTINCT customer_unique_id) FROM customers)
+    UNION ALL SELECT 12, 'products with no category', 610,
+        (SELECT COUNT(*) FROM products WHERE product_category_name IS NULL)
+    UNION ALL SELECT 13, 'orders with both items and payments', 98665,
+        (SELECT paid_with_items FROM totals)
+    UNION ALL SELECT 14, 'payment differs from price + freight by more than R$1', 249,
+        (SELECT payment_gaps FROM totals)
 
--- The view must neither drop nor multiply anything
-INSERT INTO test_results (test, expected, actual) VALUES
-    ('order_summary rows = orders',
-        (SELECT COUNT(*) FROM orders), (SELECT COUNT(*) FROM os)),
-    ('order_summary order_id is unique',
-        (SELECT COUNT(*) FROM os), (SELECT COUNT(DISTINCT order_id) FROM os)),
-    ('order_summary revenue = raw items',
-        (SELECT SUM(price) FROM order_items), (SELECT SUM(revenue) FROM os)),
-    ('order_summary freight = raw items',
-        (SELECT SUM(freight_value) FROM order_items), (SELECT SUM(freight) FROM os)),
-    ('order_summary payments = raw payments',
-        (SELECT SUM(payment_value) FROM order_payments), (SELECT SUM(payment_value) FROM os)),
-    ('negative delivery times', 0,
-        (SELECT COUNT(*) FROM os WHERE delivery_days < 0));
-
+    -- The view must not lose or repeat anything
+    UNION ALL SELECT 15, 'order_summary rows = orders',
+        (SELECT COUNT(*) FROM orders), (SELECT all_orders FROM totals)
+    UNION ALL SELECT 16, 'order_summary order_id is unique',
+        (SELECT COUNT(*) FROM orders), (SELECT unique_orders FROM totals)
+    UNION ALL SELECT 17, 'order_summary revenue = raw items',
+        (SELECT SUM(price) FROM order_items), (SELECT revenue FROM totals)
+    UNION ALL SELECT 18, 'order_summary freight = raw items',
+        (SELECT SUM(freight_value) FROM order_items), (SELECT freight FROM totals)
+    UNION ALL SELECT 19, 'order_summary payments = raw payments',
+        (SELECT SUM(payment_value) FROM order_payments), (SELECT payments FROM totals)
+    UNION ALL SELECT 20, 'negative delivery times', 0,
+        (SELECT negative_days FROM totals)
+)
 SELECT id, test, expected, actual,
        CASE WHEN expected = actual THEN 'PASS' ELSE 'FAIL' END AS result
-FROM test_results ORDER BY id;
+FROM tests
+ORDER BY id;
 
-\echo
-\echo --- Why do some orders have no items? (by order status)
+-- Test 21 is separate because it reads a million rows.
+SELECT 21 AS id, 'exact duplicate geolocation rows' AS test, 261831 AS expected,
+       all_rows - unique_rows AS actual,
+       CASE WHEN all_rows - unique_rows = 261831 THEN 'PASS' ELSE 'FAIL' END AS result
+FROM (SELECT COUNT(*) AS all_rows FROM geolocation) AS a
+CROSS JOIN (SELECT COUNT(*) AS unique_rows FROM (SELECT DISTINCT * FROM geolocation) AS d) AS b;
+
+-- Why do some orders have no items?
 SELECT order_status, COUNT(*) AS orders_without_items
-FROM os WHERE item_count = 0
-GROUP BY order_status ORDER BY 2 DESC;
+FROM order_summary
+WHERE item_count = 0
+GROUP BY order_status
+ORDER BY orders_without_items DESC;
 
-\echo
-\echo --- Ten largest gaps between payment and price + freight
-SELECT os.order_id, os.order_status,
+-- The 10 largest gaps between payment and price + freight
+SELECT order_id, order_status,
        revenue + freight                 AS price_plus_freight,
        payment_value,
        payment_value - revenue - freight AS difference,
-       ROUND(100 * (payment_value - revenue - freight) / (revenue + freight), 1) AS diff_pct,
-       max_installments,
-       (SELECT STRING_AGG(DISTINCT payment_type, ', ') FROM order_payments p
-        WHERE p.order_id = os.order_id) AS payment_types
-FROM os
-WHERE payment_value IS NOT NULL AND revenue IS NOT NULL
-ORDER BY ABS(payment_value - revenue - freight) DESC, os.order_id
+       max_installments
+FROM order_summary
+WHERE revenue IS NOT NULL AND payment_value IS NOT NULL
+ORDER BY ABS(payment_value - revenue - freight) DESC, order_id
 LIMIT 10;
 
-\echo
-\echo --- All gaps over R$1: do they come with installments?
+-- Do the gaps over R$1 come with installments?
 SELECT CASE WHEN payment_value > revenue + freight THEN 'paid more' ELSE 'paid less' END AS direction,
        CASE WHEN max_installments > 1 THEN '2+ installments' ELSE '1 installment' END    AS installments,
-       COUNT(*)                                         AS orders,
-       ROUND(SUM(payment_value - revenue - freight), 2) AS total_difference
-FROM os
+       COUNT(*)                               AS orders,
+       SUM(payment_value - revenue - freight) AS total_difference
+FROM order_summary
 WHERE ABS(payment_value - revenue - freight) > 1
-GROUP BY 1, 2 ORDER BY 3 DESC;
+GROUP BY direction, installments
+ORDER BY orders DESC;
 
-\echo
-\echo ===== B. STATISTICAL TESTS =====
+-- ===== B. STATISTICAL TESTS ==========================================
+-- Each test statistic is compared with its critical value for p = 0.001.
+-- A larger statistic means p < 0.001, so H0 is rejected.
 
-\echo
-\echo --- H0: mean review score is the same for late and on-time orders (Welch test)
--- With samples this large the t distribution is effectively normal, so the
--- two-sided p-value is erfc(|t| / sqrt(2)). 0 means too small to represent.
+-- H0: late and on-time orders have the same average review (Welch t-test)
 WITH s AS (
-    SELECT COUNT(*) FILTER (WHERE is_late)                AS n1,
-           COUNT(*) FILTER (WHERE NOT is_late)            AS n2,
-           AVG(review_score) FILTER (WHERE is_late)       AS m1,
-           AVG(review_score) FILTER (WHERE NOT is_late)   AS m2,
-           VAR_SAMP(review_score) FILTER (WHERE is_late)     AS v1,
-           VAR_SAMP(review_score) FILTER (WHERE NOT is_late) AS v2
-    FROM os WHERE review_score IS NOT NULL AND is_late IS NOT NULL
-),
-t AS (SELECT *, ((m1 - m2) / SQRT(v1 / n1 + v2 / n2))::FLOAT8 AS t FROM s)
-SELECT n1 AS late_n, n2 AS on_time_n,
-       ROUND(m1, 2) AS late_mean, ROUND(m2, 2) AS on_time_mean,
-       ROUND(t::NUMERIC, 1) AS welch_t,
-       ERFC(ABS(t) / SQRT(2)) AS p_value,
-       CASE WHEN ERFC(ABS(t) / SQRT(2)) < 0.05 THEN 'Reject H0' ELSE 'Keep H0' END AS decision
-FROM t;
+    SELECT SUM(is_late = 1) AS n1,
+           SUM(is_late = 0) AS n2,
+           AVG(CASE WHEN is_late = 1 THEN review_score END)      AS mean1,
+           AVG(CASE WHEN is_late = 0 THEN review_score END)      AS mean2,
+           VAR_SAMP(CASE WHEN is_late = 1 THEN review_score END) AS var1,
+           VAR_SAMP(CASE WHEN is_late = 0 THEN review_score END) AS var2
+    FROM order_summary
+    WHERE review_score IS NOT NULL AND is_late IS NOT NULL
+)
+SELECT n1 AS late_orders, n2 AS on_time_orders,
+       ROUND(mean1, 2) AS late_mean, ROUND(mean2, 2) AS on_time_mean,
+       ROUND((mean1 - mean2) / SQRT(var1 / n1 + var2 / n2), 1) AS welch_t,
+       CASE WHEN ABS((mean1 - mean2) / SQRT(var1 / n1 + var2 / n2)) > 3.29
+            THEN 'Reject H0 (p < 0.001)' ELSE 'Not significant' END AS decision
+FROM s;
 
-\echo
-\echo --- H0: freight share of the order is unrelated to review score (Spearman)
--- Spearman = Pearson correlation of the ranks, with ties given their mean rank.
+-- H0: freight share is unrelated to review score (Spearman correlation)
+-- Spearman is the ordinary correlation of the ranks. Tied values share the
+-- average of their ranks.
 WITH d AS (
-    SELECT freight / (revenue + freight) AS freight_share, review_score
-    FROM os WHERE revenue + freight > 0 AND review_score IS NOT NULL
+    SELECT CAST(freight AS DOUBLE) / (revenue + freight) AS freight_share, review_score
+    FROM order_summary
+    WHERE revenue + freight > 0 AND review_score IS NOT NULL
 ),
 r AS (
-    SELECT RANK() OVER (ORDER BY freight_share)
-             + (COUNT(*) OVER (PARTITION BY freight_share) - 1) / 2.0 AS rx,
-           RANK() OVER (ORDER BY review_score)
-             + (COUNT(*) OVER (PARTITION BY review_score) - 1) / 2.0  AS ry
+    SELECT CAST(RANK() OVER (ORDER BY freight_share) AS DOUBLE)
+             + (COUNT(*) OVER (PARTITION BY freight_share) - 1) / 2 AS x,
+           CAST(RANK() OVER (ORDER BY review_score) AS DOUBLE)
+             + (COUNT(*) OVER (PARTITION BY review_score) - 1) / 2  AS y
     FROM d
 ),
-c AS (SELECT COUNT(*) AS n, CORR(rx, ry) AS rho FROM r),
-z AS (SELECT *, rho * SQRT((n - 2) / (1 - rho * rho)) AS t FROM c)
-SELECT n, ROUND(rho::NUMERIC, 3) AS spearman_rho, ROUND(t::NUMERIC, 1) AS t,
-       ERFC(ABS(t) / SQRT(2)) AS p_value,
-       CASE WHEN ERFC(ABS(t) / SQRT(2)) >= 0.05 THEN 'Keep H0'
-            WHEN ABS(rho) < 0.1 THEN 'Reject H0, but the effect is negligible'
-            ELSE 'Reject H0' END AS decision
-FROM z;
+c AS (
+    SELECT COUNT(*) AS n,
+           (AVG(x * y) - AVG(x) * AVG(y)) / (STDDEV_POP(x) * STDDEV_POP(y)) AS rho
+    FROM r
+)
+SELECT n, ROUND(rho, 3) AS spearman_rho,
+       ROUND(rho * SQRT((n - 2) / (1 - rho * rho)), 1) AS t_value,
+       CASE WHEN ABS(rho * SQRT((n - 2) / (1 - rho * rho))) <= 3.29 THEN 'Not significant'
+            WHEN ABS(rho) < 0.1 THEN 'Reject H0 (p < 0.001), but the effect is negligible'
+            ELSE 'Reject H0 (p < 0.001)' END AS decision
+FROM c;
 
-\echo
-\echo --- H0: mean delivery days are equal across customer states (one-way ANOVA)
--- PostgreSQL has no F distribution, so F is compared with the 0.1% critical
--- value for 26 and very many degrees of freedom (2.08).
-WITH d AS (
-    SELECT customer_state, delivery_days::FLOAT8 AS y FROM os WHERE delivery_days IS NOT NULL
+-- H0: average delivery days are equal in all states (one-way ANOVA)
+WITH state_stats AS (
+    SELECT customer_state,
+           COUNT(*)                AS n,
+           AVG(delivery_days)      AS mean_days,
+           VAR_SAMP(delivery_days) AS var_days
+    FROM order_summary
+    WHERE delivery_days IS NOT NULL
+    GROUP BY customer_state
 ),
-g AS (SELECT customer_state, COUNT(*) AS n, AVG(y) AS m, VAR_SAMP(y) AS v FROM d GROUP BY 1),
-a AS (
-    SELECT COUNT(*) AS k, SUM(n) AS n,
-           SUM(n * (m - (SELECT AVG(y) FROM d)) ^ 2) AS ss_between,
-           SUM((n - 1) * v)                          AS ss_within
-    FROM g
+overall AS (
+    SELECT AVG(delivery_days) AS grand_mean FROM order_summary
 ),
-f AS (SELECT *, (ss_between / (k - 1)) / (ss_within / (n - k)::FLOAT8) AS f FROM a)
-SELECT k AS states, n AS orders, ROUND(f::NUMERIC, 1) AS f_statistic,
-       ROUND((ss_between / (ss_between + ss_within))::NUMERIC, 3) AS eta_squared,
-       CASE WHEN f > 2.08 THEN 'Reject H0 (p < 0.001)' ELSE 'Not significant at 0.1%' END AS decision
-FROM f;
-
--- Stop with an error if any integrity test failed.
-DO $$
-DECLARE failed INT;
-BEGIN
-    SELECT COUNT(*) INTO failed FROM test_results WHERE expected IS DISTINCT FROM actual;
-    IF failed > 0 THEN
-        RAISE EXCEPTION '% integrity test(s) failed', failed;
-    END IF;
-END $$;
-\echo
-\echo All integrity tests passed.
+sums AS (
+    SELECT COUNT(*) AS k,
+           SUM(n)   AS total_n,
+           SUM(n * POWER(mean_days - grand_mean, 2)) AS ss_between,
+           SUM((n - 1) * var_days)                   AS ss_within
+    FROM state_stats CROSS JOIN overall
+)
+SELECT k AS states, total_n AS orders,
+       ROUND((ss_between / (k - 1)) / (ss_within / (total_n - k)), 1) AS f_statistic,
+       ROUND(ss_between / (ss_between + ss_within), 3)                AS eta_squared,
+       CASE WHEN (ss_between / (k - 1)) / (ss_within / (total_n - k)) > 2.08
+            THEN 'Reject H0 (p < 0.001)' ELSE 'Not significant' END   AS decision
+FROM sums;
