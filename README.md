@@ -1,149 +1,141 @@
-# 07 · E-commerce Business Analysis
+# E-commerce Business Analysis with SQL
 
-**Module:** SQL  **Dataset:** [Olist Brazilian E-commerce](https://www.kaggle.com/datasets/olistbr/brazilian-ecommerce): ~100k real, anonymised orders, Sep 2016 – Oct 2018 (CC BY-NC-SA 4.0). Project 05 uses the same data.  **Column profile:** [DATA_PROFILE.md](DATA_PROFILE.md)
+A PostgreSQL analysis of about 100,000 real, anonymised orders from Olist, a Brazilian marketplace, placed between September 2016 and October 2018. It designs and loads a relational schema, tests it, and answers 25 business questions on sales, customers, payments, delivery and sellers.
 
----
+**Main finding:** Olist grew quickly, with revenue up 2.4× year on year, but almost entirely by winning new customers. Only 3.1% ever ordered again.
 
-## 1. Project description
+## Files
 
-**Business context.** Olist connects small Brazilian sellers to large marketplaces. The analytics team must answer leadership's questions directly from the transactional database: growth, customer retention, payment behaviour, logistics performance and seller quality. The outputs are written as SQL views and reports.
-
-**Objective.** Design and load a 9-table relational schema, validate it, and answer ~25 business questions with SQL (multi-table joins, CTEs, window functions, cohorts and RFM). Package reusable logic as views and functions.
-
-**Stakeholders.** Leadership, marketing (retention), operations (logistics), the seller-relations team.
-
-**Key questions**
-1. How fast is the business growing (revenue, orders, AOV, MoM)?
-2. Which categories, states and sellers drive revenue?
-3. How many customers return? How do cohorts retain?
-4. How do customers pay (type, installments)?
-5. How good is delivery, and how does it affect review scores?
-
-## 2. Dataset & schema
-
-```
-customers (customer_id PK, customer_unique_id, zip, city, state)
-   │1
-   │n
-orders (order_id PK, customer_id FK, order_status, purchase_ts, approved_at,
-   │    delivered_carrier_date, delivered_customer_date, estimated_delivery_date)
-   ├──< order_items   (order_id, order_item_id, product_id FK, seller_id FK, shipping_limit_date, price, freight_value)
-   ├──< order_payments(order_id, payment_sequential, payment_type, payment_installments, payment_value)
-   └──< order_reviews (review_id, order_id, review_score, comment_title, comment_message, created, answered)
-products (product_id PK, product_category_name, …dimensions) ── category_translation (pt → en)
-sellers  (seller_id PK, zip, city, state)
-geolocation (zip_prefix, lat, lng, city, state)  -- NOT unique per zip
-```
-
-| Table | Rows |
+| File | What it does |
 |---|---|
-| orders | 99,441 |
-| order_items | 112,650 |
-| order_payments | 103,886 |
-| order_reviews | 99,225 |
-| customers | 99,441 (96,096 unique people) |
-| products | 32,951 |
-| sellers | 3,095 |
-| geolocation (`.csv.gz`) | 1,000,163 |
+| [01_schema.sql](01_schema.sql) | Creates the 9 source tables with types, primary keys and checks |
+| [02_load_clean.sql](02_load_clean.sql) | Loads the CSV files, cleans them, adds foreign keys and indexes, builds `geo_zip` |
+| [05_views_functions.sql](05_views_functions.sql) | `order_summary` view and `seller_scorecard()` function |
+| [03_tests.sql](03_tests.sql) | 21 integrity tests and 3 statistical tests |
+| [04_analysis.sql](04_analysis.sql) | 25 business questions (CTEs, window functions, cohorts, RFM) |
+| [PROJECT_BRIEF.md](PROJECT_BRIEF.md) | The original project brief |
+| [DATA_PROFILE.md](DATA_PROFILE.md) | Column-by-column profile of the source files |
 
----
+## How to run
 
-## 3. Data cleaning (SQL)
+You need PostgreSQL 16 or later, and `gzip` on the PATH (on Windows it comes with Git, in `Git\usr\bin`). Run these from the repository root. File 05 comes before 03 and 04 because both read the view it creates.
 
-| # | Issue found | SQL fix |
+```
+createdb olist
+psql -d olist -v ON_ERROR_STOP=1 -f 01_schema.sql
+psql -d olist -v ON_ERROR_STOP=1 -f 02_load_clean.sql
+psql -d olist -v ON_ERROR_STOP=1 -f 05_views_functions.sql
+psql -d olist -v ON_ERROR_STOP=1 -f 03_tests.sql
+psql -d olist -v ON_ERROR_STOP=1 -f 04_analysis.sql
+```
+
+`01_schema.sql` drops and recreates the project's tables, so use a separate database.
+
+## Definitions
+
+- **Revenue** is the sum of item prices, without freight, for every order that has items, whatever its status.
+- **Customer** means `customer_unique_id`. The `customer_id` column changes with every order, so counting it would hide repeat customers.
+- **Late** means delivered on a later calendar date than estimated.
+- **Review score** is the latest review for each order.
+
+## Results
+
+### Sales
+
+| Measure | Value |
+|---|---|
+| Orders | 99,441 |
+| Unique customers | 96,096 |
+| Revenue | R$13.59 M, plus R$2.25 M freight |
+| Average order value | R$137.75 (median R$86.90) |
+| Jan–Aug 2018 vs Jan–Aug 2017 | revenue 2.37×, orders 2.35× |
+
+- **Growth levelled off.** Monthly orders rose from 800 in January 2017 to 7,269 in January 2018, then stayed between about 6,200 and 7,200.
+- **Black Friday 2017** week had 3,008 orders, 2.8× the average of the previous eight weeks. November was the busiest month, with 7,544 orders.
+- **Top categories:** health and beauty (R$1.26 M), watches and gifts (R$1.21 M), bed, bath and table (R$1.04 M).
+- **Geography:** São Paulo customers bring 38% of revenue, and SP, RJ and MG together 63%. Sellers in SP supply 64%.
+
+### Customers
+
+- **3.1% of customers (2,997) ordered more than once.** They bring in 5.7% of revenue.
+- **No monthly cohort retains well.** In every cohort, fewer than 0.8% of customers order again in any single later month.
+- **The largest opportunity is lapsed high spenders:** 21,159 one-time customers who spent R$269 on average and make up 42% of revenue.
+
+RFM segments use `NTILE(5)` for recency and spend. Frequency uses the actual order count, because 97% of customers have one order and `NTILE` would give identical customers different scores.
+
+### Payments
+
+| Type | Share of payments | Share of value |
 |---|---|---|
-| 1 | Timestamps arrive as text | Create columns as `TIMESTAMP`; `\copy` parses ISO text directly |
-| 2 | Geolocation is gzipped | `\copy geolocation FROM PROGRAM 'gunzip -c olist_geolocation_dataset.csv.gz' CSV HEADER` |
-| 3 | `customer_id` is per order, not per person | Always use `customer_unique_id` for customer counts and retention |
-| 4 | 610 products have no category | `COALESCE(t.product_category_name_english, 'unknown')` |
-| 5 | Category names in Portuguese | `LEFT JOIN category_translation` |
-| 6 | Misspelt columns `product_name_lenght`, `product_description_lenght` | `ALTER TABLE products RENAME COLUMN …` |
-| 7 | Undelivered orders have NULL delivery dates (3%) | Filter `order_status = 'delivered' AND order_delivered_customer_date IS NOT NULL` for delivery metrics |
-| 8 | Multiple reviews per order (some `review_id`s repeat) | `DISTINCT ON (order_id) … ORDER BY review_answer_timestamp DESC` |
-| 9 | Fan-out: items × payments multiplies rows | Aggregate each child table to order level in a **CTE** before joining |
-| 10 | Geolocation has 261,831 duplicate rows | `CREATE TABLE geo_zip AS SELECT zip, AVG(lat), AVG(lng) … GROUP BY zip` |
-| 11 | Reviews free text | Mostly empty (88% no title); keep it, but exclude it from the numeric analysis |
+| Credit card | 73.9% | 78.3% |
+| Boleto (bank slip) | 19.0% | 17.9% |
+| Voucher | 5.6% | 2.4% |
+| Debit card | 1.5% | 1.4% |
 
-Add primary keys, foreign keys and indexes on `order_items(order_id)`, `order_items(product_id)`, `order_items(seller_id)` and `orders(customer_id)`.
+- Average credit-card installments rise from 1.7 on payments under R$50 to 7.8 on payments of R$1,000 or more.
+- 2,246 orders (2.3%) combine two payment methods, nearly always credit card and voucher.
 
----
+### Delivery and satisfaction
 
-## 4. Analysis (EDA with SQL)
+- Delivery takes 12.6 days on average (median 10.2), and 6.8% of deliveries are late.
+- São Paulo averages 8.8 days. Roraima, Amapá and Amazonas average 26 to 29.
+- **Slow is not the same as late.** Amazonas and Amapá are slow but only about 3% late, because their estimates are realistic. Alagoas (21%) and Maranhão (17%) have the highest late rates.
+- Lateness peaked at 19.0% in March 2018, 14.1% in February 2018 and 12.4% in November 2017.
 
-**Sales**
-1. Monthly revenue, orders, AOV; MoM growth with `LAG()`
-2. Top 10 categories by revenue and by units
-3. Revenue by customer state; seller-state → customer-state flow matrix
-4. Black Friday vs normal-week revenue
+| Delivery | Average review | 1–2 stars |
+|---|---|---|
+| On time | 4.29 | 9.3% |
+| Late | 2.27 | 62.4% |
 
-**Customers**
-5. New vs returning customers per month (first order via `MIN(purchase_ts) OVER (PARTITION BY customer_unique_id)`)
-6. Repeat-purchase rate
-7. **Cohort retention matrix:** first-order month × months since
-8. **RFM** with `NTILE(5)`; segment sizes and revenue
+### Sellers
 
-**Payments**
-9. Share by payment type; average installments by price band; orders paid with 2+ methods
+- The top 10% of sellers earn 67.6% of revenue.
+- Two sellers have more than 50 orders and an average review below 3:
 
-**Delivery & satisfaction**
-10. Average and median delivery days by state (`PERCENTILE_CONT(0.5)`)
-11. Late % by state and month
-12. Average review for late vs on-time; % of 1–2 star reviews
+| Seller | Orders | Revenue | Average review | Late |
+|---|---|---|---|---|
+| `1ca7077d890b907f89be8c954a02686a` | 115 | R$13,342 | 2.33 | 16.7% |
+| `2eb70248d66e0e3ef83659f71b244378` | 202 | R$42,629 | 2.70 | 11.2% |
 
-**Sellers**
-13. Top sellers (`DENSE_RANK`); revenue share of the top 10% of sellers
-14. Sellers with average review < 3 and > 50 orders (risk list)
+## Tests
 
-**Reusable objects**
-- `VIEW order_summary`: one row per order with revenue, freight, payment, review, delivery days and late flag
-- `FUNCTION seller_scorecard(seller_id)`: orders, revenue, average review, late %
+All 21 integrity tests pass. They cover row counts, missing links between tables, and whether `order_summary` matches the raw totals exactly.
 
----
+- **775 orders have no items.** 767 of them are unavailable or canceled.
+- **249 orders were paid more than R$1 above or below price plus freight.** 229 of them paid more and used installments, which fits installment interest. The largest gap is R$182.81.
 
-## 5. Testing
-
-**A. Data-integrity tests** (each query should return 0 rows or the expected number)
-
-| Test | Expected |
+| Null hypothesis | Result |
 |---|---|
-| Orders with no items | 775 (canceled / unavailable). Explain them |
-| Items whose `order_id` isn't in orders (FK) | 0 |
-| `SUM(payment_value)` vs `SUM(price + freight)` per order: differences > R$1 | **249 of 98,665 orders** (installment interest, vouchers). Investigate the top 10 |
-| Distinct `customer_unique_id` | 96,096 |
-| `order_summary` view row count = orders | 99,441 |
-| Revenue from the view = revenue from the raw items | 13.59 M |
+| Late and on-time orders have the same average review | Rejected: 2.27 vs 4.29, Welch t = −100.8, p ≈ 0 |
+| Freight share is unrelated to review score | Rejected, but negligible: Spearman ρ = −0.026, p < 0.001 |
+| Delivery days are equal across states | Rejected: F = 783, p < 0.001; state explains 17% of the variation |
 
-**B. Statistical tests** (on query outputs)
+## Where the results differ from the brief
 
-| Hypothesis | Result |
-|---|---|
-| H₀: review score is the same for late and on-time orders | 2.27 vs 4.29, p ≈ 0. **Reject H₀** |
-| H₀: freight share is unrelated to review score | Spearman ρ = −0.03 (p < 0.001). Significant but negligible |
-| H₀: delivery days are equal across states | ANOVA. SP 8 days vs RR 29 days. **Reject H₀** |
+| Brief | This analysis | Why |
+|---|---|---|
+| Late orders produce most 1-star reviews | They produce 30% | 52% come from on-time orders and 18% from orders not delivered. Late orders do have a far higher 1-star rate: 54% vs 7%. |
+| 12.1 days average delivery, SP 8.3 | 12.6 days, SP 8.8 | This analysis keeps part-days. The brief's figures are consistent with counting whole days only. |
+| 99,225 reviews | 99,224 | The file has 99,224 rows, as `DATA_PROFILE.md` also shows. |
+| Top 10% of sellers earn 67.5% | 67.6% | 10% of 3,095 sellers is not a whole number. `NTILE(10)` puts 310 in the top group. |
 
----
+## Recommendations
 
-## 6. Observations (from this data)
+1. **Win customers back.** Start with the 21,159 lapsed high spenders, and test reminder offers 30 and 60 days after purchase.
+2. **Reduce late deliveries.** Set dispatch deadlines for sellers and track carriers, starting with Rio de Janeiro: 12% of its 12,350 deliveries are late.
+3. **Fix delivery estimates** in Alagoas and Maranhão, where late rates are highest.
+4. **Look beyond lateness.** Over half of 1-star reviews follow on-time deliveries, so review the comments for product and service problems.
+5. **Follow up undelivered orders early.** 71% of the reviews on them give 1 star.
+6. **Review the two sellers on the risk list,** and run that query regularly.
+7. **Prepare for November.** Lateness rose to 12.4% when Black Friday demand arrived.
+8. **Test interest-free installments on expensive items.** Larger payments use more installments, but this data cannot show that installments cause larger orders.
 
-1. **Revenue R$13.59 M** (+R$2.25 M freight), 99,441 orders, **AOV R$138** (median R$87).
-2. **Growth:** monthly orders rose from 800 (Jan 2017) to ~7,000 (2018); Jan–Aug revenue **2.4× year on year**. Peak month: **Nov 2017 (Black Friday), 7,544 orders**.
-3. **Categories:** health & beauty, watches & gifts and bed-bath-table lead (R$1.0–1.3 M each).
-4. **Geography:** SP **38%** of revenue; SP + RJ + MG = 63%.
-5. **Retention is the big weakness:** only **3.1%** of the 96,096 unique customers placed a second order.
-6. **Payments:** credit card 74% (avg **3.5 installments**), boleto 19%, voucher 5.6%, debit 1.5%.
-7. **Logistics:** average 12.1 days to deliver, **6.8% late**; SP 8.3 days vs the northern states 26–29 days.
-8. **Satisfaction:** average review 4.09; 58% are 5-star, but **11.5% are 1-star**. Late orders average **2.27** stars and 62% of them get 1–2 stars.
-9. **Sellers:** the top 10% of sellers make **67.5%** of revenue. Cancellation + unavailable = 1.2% of orders.
+## Limitations
 
-## 7. Recommendations
+- Data is complete only from January 2017 to August 2018, so monthly comparisons use that period.
+- Recent customers have had less time to return, so the repeat rate slightly understates their long-term behaviour.
+- These are observed patterns, not experiments. Late delivery is strongly linked to poor reviews, but other causes may contribute.
 
-1. **Retention programme:** with 97% one-time buyers, launch win-back emails at 30/60 days, loyalty credit and personalised recommendations from category history.
-2. **Logistics SLAs:** a seller dispatch SLA, carrier scorecards and realistic regional delivery estimates. The 6.8% late orders produce most of the 1-star reviews.
-3. **Regional fulfilment:** warehouses or partner carriers for the North and North-East to cut 26–29-day deliveries.
-4. **Seller-quality gate:** auto-flag sellers with an average review < 3 and > 50 orders for coaching or suspension.
-5. **Seasonal readiness:** scale capacity for November (Black Friday is ~1.5× a normal month).
-6. **Payments:** offer interest-free installments on high-ticket categories to lift AOV.
+## Data source
 
-## 8. Deliverables
-
-`01_schema.sql`, `02_load_clean.sql`, `03_tests.sql`, `04_analysis.sql`, `05_views_functions.sql`, and a README with results and insights.
+Olist Brazilian E-commerce dataset, licensed CC BY-NC-SA 4.0.
