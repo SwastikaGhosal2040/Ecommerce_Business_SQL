@@ -16,11 +16,11 @@ Olist grew quickly, but almost entirely by winning new customers. Revenue in Jan
 
 1. **Designed the database:** 9 related tables with primary and foreign keys.
 2. **Loaded and cleaned the data:** imported the CSV files, added 2 missing category translations, corrected misspelled column names and added indexes.
-3. **Created two views:** `order_summary` (one row per order) and `seller_scorecard` (one row per seller).
+3. **Created reusable objects:** the views `order_summary` (one row per order) and `seller_scorecard` (one row per seller), and the function `seller_scorecard(seller_id)` for a single seller.
 4. **Tested the data:** all 21 integrity tests passed, and 3 statistical tests were run.
 5. **Answered 25 business questions** on sales, customers, payments, delivery and sellers.
 
-**SQL skills used:** joins, aggregation, `CASE`, subqueries, CTEs, window functions, views, indexes, cohort analysis and RFM customer segmentation.
+**SQL skills used:** joins, aggregation, `CASE`, subqueries, CTEs, window functions, views, a stored function, indexes, cohort analysis and RFM customer segmentation.
 
 ## Key results
 

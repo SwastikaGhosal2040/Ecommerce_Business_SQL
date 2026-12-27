@@ -1,5 +1,5 @@
 -- =====================================================================
--- 05_views_functions.sql : reusable views (MySQL 8.0)
+-- 05_views_functions.sql : reusable views and function (MySQL 8.0)
 --
 -- Run AFTER 02_load_clean.sql and BEFORE 03_tests.sql and 04_analysis.sql,
 -- because both of them use these views.
@@ -89,3 +89,25 @@ FROM sellers s
 JOIN seller_orders so ON so.seller_id = s.seller_id
 JOIN order_summary os ON os.order_id = so.order_id
 GROUP BY s.seller_id, s.seller_state;
+
+-- ---------------------------------------------------------------------
+-- seller_scorecard(seller_id) : the same scorecard for ONE seller.
+-- A MySQL function returns a single value, so the four measures are returned
+-- together as one JSON object. The result is NULL if the seller is not found.
+-- MySQL allows a view and a function to have the same name.
+--
+--   SELECT seller_scorecard('4a3ca9315b744ce9f8e9374361493884');
+-- ---------------------------------------------------------------------
+DROP FUNCTION IF EXISTS seller_scorecard;
+
+CREATE FUNCTION seller_scorecard(p_seller_id VARCHAR(32))
+RETURNS JSON
+READS SQL DATA
+RETURN (
+    SELECT JSON_OBJECT('orders',     orders,
+                       'revenue',    revenue,
+                       'avg_review', avg_review,
+                       'late_pct',   late_pct)
+    FROM seller_scorecard
+    WHERE seller_id = p_seller_id
+);

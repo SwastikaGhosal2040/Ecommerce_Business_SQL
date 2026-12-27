@@ -10,7 +10,7 @@ A SQL analysis (MySQL 8.0) of about 100,000 real, anonymised orders from Olist, 
 |---|---|
 | [01_schema.sql](01_schema.sql) | Creates the 9 source tables with primary and foreign keys |
 | [02_load_clean.sql](02_load_clean.sql) | Loads the CSV files, cleans them, adds indexes, builds `geo_zip` |
-| [05_views_functions.sql](05_views_functions.sql) | Two reusable views: `order_summary` and `seller_scorecard` |
+| [05_views_functions.sql](05_views_functions.sql) | Two reusable views, `order_summary` and `seller_scorecard`, and the function `seller_scorecard(seller_id)` |
 | [03_tests.sql](03_tests.sql) | 21 integrity tests and 3 statistical tests |
 | [04_analysis.sql](04_analysis.sql) | 25 business questions (CTEs, window functions, cohorts, RFM) |
 | [PROJECT_BRIEF.md](PROJECT_BRIEF.md) | The original project brief |
@@ -39,6 +39,7 @@ You need MySQL 8.0. The whole project is written in SQL, with no other language.
    ```
 
 `01_schema.sql` deletes and recreates the `olist` database, so don't keep other work in it. Once the data is loaded, you can also open 03 and 04 in MySQL Workbench and run the questions one at a time.
+
 ## Definitions
 
 - **Revenue** is the sum of item prices, without freight, for every order that has items, whatever its status.
@@ -129,7 +130,7 @@ Each test statistic is compared with its critical value for p = 0.001, because S
 | 99,225 reviews | 99,224 | The file has 99,224 rows, as `DATA_PROFILE.md` also shows. |
 | Top 10% of sellers earn 67.5% | 67.6% | 10% of 3,095 sellers is not a whole number. `NTILE(10)` puts 310 in the top group. |
 
-The brief suggests some PostgreSQL features. This project uses plain SQL that runs in MySQL instead: `ROW_NUMBER()` replaces `DISTINCT ON` and `PERCENTILE_CONT`, `LOAD DATA` replaces `\copy`, and `seller_scorecard` is a view instead of a function.
+The brief suggests some PostgreSQL features. This project uses plain SQL that runs in MySQL instead: `ROW_NUMBER()` replaces `DISTINCT ON` and `PERCENTILE_CONT`, and `LOAD DATA` replaces `\copy`. A MySQL function can return only one value, so `seller_scorecard(seller_id)` returns its four measures as one JSON object. A view with the same name lists all sellers.
 
 ## Recommendations
 

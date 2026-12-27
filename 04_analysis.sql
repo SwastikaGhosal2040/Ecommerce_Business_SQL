@@ -419,5 +419,5 @@ SELECT order_status, orders, ROUND(100 * orders / SUM(orders) OVER (), 2) AS pct
 FROM status_counts
 ORDER BY orders DESC;
 
--- Example: the scorecard of one seller
-SELECT * FROM seller_scorecard WHERE seller_id = '4869f7a5dfa277a7dca6462dcf3b52b2';
+-- Example: the scorecard of one seller, using the function
+SELECT seller_scorecard('4869f7a5dfa277a7dca6462dcf3b52b2') AS scorecard;
