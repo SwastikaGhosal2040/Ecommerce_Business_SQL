@@ -1,28 +1,35 @@
 -- =====================================================================
--- 05_views_functions.sql : reusable views and function (MySQL 8.0)
+-- 05_views_functions.sql : reusable reporting objects
 --
 -- Run AFTER 02_load_clean.sql and BEFORE 03_tests.sql and 04_analysis.sql,
--- because both of them use these views.
+-- which both read order_summary:
+--   psql -d olist -v ON_ERROR_STOP=1 -f 05_views_functions.sql
 -- =====================================================================
 
-USE olist;
+SET client_min_messages = warning;
+
+DROP FUNCTION IF EXISTS seller_scorecard(TEXT);
+DROP VIEW IF EXISTS order_summary;
 
 -- ---------------------------------------------------------------------
 -- order_summary : exactly one row per order.
--- Items, payments and reviews are each reduced to one row per order BEFORE
--- the join. Joining them directly would repeat rows and inflate revenue.
+-- Items, payments and reviews are each reduced to order level BEFORE the
+-- join. Joining them directly would multiply rows and inflate revenue.
 --
---   revenue       total item price, without freight (NULL if no items)
---   review_score  the latest review of the order
---   delivery_days days from purchase to delivery (delivered orders only)
---   is_late       1 if delivered on a later DATE than estimated, otherwise 0
+--   revenue       SUM(price), excluding freight. NULL if the order has no items.
+--   review_score  the latest answered review for the order
+--   delivery_days purchase to customer delivery, in days (delivered orders only)
+--   is_late       delivered on a later calendar DATE than estimated. The
+--                 estimate is stored as midnight, so comparing timestamps would
+--                 wrongly count deliveries made on the promised day as late.
 -- ---------------------------------------------------------------------
-CREATE OR REPLACE VIEW order_summary AS
+CREATE VIEW order_summary AS
 WITH items AS (
     SELECT order_id,
-           COUNT(*)           AS item_count,
-           SUM(price)         AS revenue,
-           SUM(freight_value) AS freight
+           COUNT(*)                  AS item_count,
+           COUNT(DISTINCT seller_id) AS seller_count,
+           SUM(price)                AS revenue,
+           SUM(freight_value)        AS freight
     FROM order_items
     GROUP BY order_id
 ),
@@ -35,79 +42,72 @@ payments AS (
     GROUP BY order_id
 ),
 reviews AS (
-    SELECT order_id, review_score,
-           ROW_NUMBER() OVER (PARTITION BY order_id
-                              ORDER BY review_answer_timestamp DESC, review_id) AS row_num
+    SELECT DISTINCT ON (order_id) order_id, review_score
     FROM order_reviews
+    ORDER BY order_id, review_answer_timestamp DESC, review_id
 )
 SELECT o.order_id,
        c.customer_unique_id,
        c.customer_state,
        o.order_status,
-       o.order_purchase_timestamp                                   AS purchase_ts,
-       CAST(DATE_FORMAT(o.order_purchase_timestamp, '%Y-%m-01') AS DATE) AS purchase_month,
-       COALESCE(i.item_count, 0)                                    AS item_count,
+       o.order_purchase_timestamp                            AS purchase_ts,
+       DATE_TRUNC('month', o.order_purchase_timestamp)::DATE AS purchase_month,
+       COALESCE(i.item_count, 0)                             AS item_count,
+       COALESCE(i.seller_count, 0)                           AS seller_count,
        i.revenue,
        i.freight,
        p.payment_value,
        p.max_installments,
        p.payment_methods,
        r.review_score,
-       CASE WHEN o.order_status = 'delivered'
-            THEN TIMESTAMPDIFF(SECOND, o.order_purchase_timestamp,
-                               o.order_delivered_customer_date) / 86400
-       END                                                          AS delivery_days,
-       CASE WHEN o.order_status = 'delivered'
-            THEN DATE(o.order_delivered_customer_date) > DATE(o.order_estimated_delivery_date)
-       END                                                          AS is_late
+       CASE WHEN o.order_status = 'delivered' THEN
+            EXTRACT(EPOCH FROM o.order_delivered_customer_date
+                             - o.order_purchase_timestamp) / 86400.0
+       END                                                   AS delivery_days,
+       CASE WHEN o.order_status = 'delivered' THEN
+            o.order_delivered_customer_date::DATE
+              > o.order_estimated_delivery_date::DATE
+       END                                                   AS is_late
 FROM orders o
-JOIN customers c     ON c.customer_id = o.customer_id
-LEFT JOIN items i    ON i.order_id = o.order_id
-LEFT JOIN payments p ON p.order_id = o.order_id
-LEFT JOIN reviews r  ON r.order_id = o.order_id AND r.row_num = 1;
+JOIN customers c     USING (customer_id)
+LEFT JOIN items i    USING (order_id)
+LEFT JOIN payments p USING (order_id)
+LEFT JOIN reviews r  USING (order_id);
 
 -- ---------------------------------------------------------------------
--- seller_scorecard : one row per seller.
--- An order shared by several sellers counts for each of them.
+-- seller_scorecard(seller_id) : one-row performance summary for a seller.
+-- Reviews and lateness belong to the whole order, so an order shared by
+-- several sellers counts for each of them.
+-- Returns no row when the seller does not exist.
 --
---   SELECT * FROM seller_scorecard
---   WHERE seller_id = '4a3ca9315b744ce9f8e9374361493884';
+--   SELECT * FROM seller_scorecard('4a3ca9315b744ce9f8e9374361493884');
 -- ---------------------------------------------------------------------
-CREATE OR REPLACE VIEW seller_scorecard AS
-WITH seller_orders AS (
-    SELECT seller_id, order_id, SUM(price) AS revenue
-    FROM order_items
-    GROUP BY seller_id, order_id
+CREATE FUNCTION seller_scorecard(p_seller_id TEXT)
+RETURNS TABLE (
+    seller_id    TEXT,
+    seller_state TEXT,
+    orders       BIGINT,
+    revenue      NUMERIC,
+    avg_review   NUMERIC,
+    late_pct     NUMERIC
 )
-SELECT s.seller_id,
-       s.seller_state,
-       COUNT(*)                        AS orders,
-       SUM(so.revenue)                 AS revenue,
-       ROUND(AVG(os.review_score), 2)  AS avg_review,
-       ROUND(100 * AVG(os.is_late), 1) AS late_pct
-FROM sellers s
-JOIN seller_orders so ON so.seller_id = s.seller_id
-JOIN order_summary os ON os.order_id = so.order_id
-GROUP BY s.seller_id, s.seller_state;
-
--- ---------------------------------------------------------------------
--- seller_scorecard(seller_id) : the same scorecard for ONE seller.
--- A MySQL function returns a single value, so the four measures are returned
--- together as one JSON object. The result is NULL if the seller is not found.
--- MySQL allows a view and a function to have the same name.
---
---   SELECT seller_scorecard('4a3ca9315b744ce9f8e9374361493884');
--- ---------------------------------------------------------------------
-DROP FUNCTION IF EXISTS seller_scorecard;
-
-CREATE FUNCTION seller_scorecard(p_seller_id VARCHAR(32))
-RETURNS JSON
-READS SQL DATA
-RETURN (
-    SELECT JSON_OBJECT('orders',     orders,
-                       'revenue',    revenue,
-                       'avg_review', avg_review,
-                       'late_pct',   late_pct)
-    FROM seller_scorecard
-    WHERE seller_id = p_seller_id
-);
+LANGUAGE sql STABLE
+AS $$
+    WITH seller_orders AS (
+        SELECT oi.order_id, SUM(oi.price) AS revenue
+        FROM order_items oi
+        WHERE oi.seller_id = p_seller_id
+        GROUP BY oi.order_id
+    )
+    SELECT s.seller_id,
+           s.seller_state::TEXT,
+           COUNT(so.order_id),
+           COALESCE(SUM(so.revenue), 0),
+           ROUND(AVG(os.review_score), 2),
+           ROUND(100.0 * AVG(os.is_late::INT), 1)
+    FROM sellers s
+    LEFT JOIN seller_orders so ON TRUE
+    LEFT JOIN order_summary os ON os.order_id = so.order_id
+    WHERE s.seller_id = p_seller_id
+    GROUP BY s.seller_id, s.seller_state;
+$$;
