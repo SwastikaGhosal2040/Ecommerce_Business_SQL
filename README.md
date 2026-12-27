@@ -1,6 +1,6 @@
 # E-commerce Business Analysis with SQL
 
-A SQL analysis (MySQL 8.0) of about 100,000 real, anonymised orders from Olist, a Brazilian marketplace, placed between September 2016 and October 2018. It designs and loads a relational schema, tests it, and answers 25 business questions on sales, customers, payments, delivery and sellers.
+A PostgreSQL analysis of about 100,000 real, anonymised orders from Olist, a Brazilian marketplace, placed between September 2016 and October 2018. It designs and loads a relational schema, tests it, and answers 25 business questions on sales, customers, payments, delivery and sellers.
 
 **Main finding:** Olist grew quickly, with revenue up 2.4× year on year, but almost entirely by winning new customers. Only 3.1% ever ordered again.
 
@@ -8,37 +8,31 @@ A SQL analysis (MySQL 8.0) of about 100,000 real, anonymised orders from Olist, 
 
 | File | What it does |
 |---|---|
-| [01_schema.sql](01_schema.sql) | Creates the 9 source tables with primary and foreign keys |
-| [02_load_clean.sql](02_load_clean.sql) | Loads the CSV files, cleans them, adds indexes, builds `geo_zip` |
-| [05_views_functions.sql](05_views_functions.sql) | Two reusable views, `order_summary` and `seller_scorecard`, and the function `seller_scorecard(seller_id)` |
+| [01_schema.sql](01_schema.sql) | Creates the 9 source tables with types, primary keys and checks |
+| [02_load_clean.sql](02_load_clean.sql) | Loads the CSV files, cleans them, adds foreign keys and indexes, builds `geo_zip` |
+| [05_views_functions.sql](05_views_functions.sql) | The `order_summary` view (one row per order) and the `seller_scorecard(seller_id)` function |
 | [03_tests.sql](03_tests.sql) | 21 integrity tests and 3 statistical tests |
 | [04_analysis.sql](04_analysis.sql) | 25 business questions (CTEs, window functions, cohorts, RFM) |
 | [PROJECT_BRIEF.md](PROJECT_BRIEF.md) | The original project brief |
+| [PROJECT_SUMMARY.md](PROJECT_SUMMARY.md) | One-page summary of the project and its results |
 | [DATA_PROFILE.md](DATA_PROFILE.md) | Column-by-column profile of the source files |
+| [data](data) | The 9 source files from the Olist dataset |
+| [LICENSE](LICENSE) | Licence for this repository |
 
 ## How to run
 
-You need MySQL 8.0. The whole project is written in SQL, with no other language.
+The code is written in PostgreSQL. You need version 16 or later, and `gzip` on the PATH (on Windows it comes with Git, in `Git\usr\bin`). Run these commands in a terminal, from the project folder. They use `psql`, because the `\copy` commands in 02 do not work in the pgAdmin query tool. File 05 comes before 03 and 04 because both read the view it creates.
 
-1. Unzip `data/olist_geolocation_dataset.csv.gz` in the `data` folder (7-Zip works on Windows), so that `data/olist_geolocation_dataset.csv` exists.
-2. Open a terminal in the project folder and start MySQL:
+```
+createdb olist
+psql -d olist -v ON_ERROR_STOP=1 -f 01_schema.sql
+psql -d olist -v ON_ERROR_STOP=1 -f 02_load_clean.sql
+psql -d olist -v ON_ERROR_STOP=1 -f 05_views_functions.sql
+psql -d olist -v ON_ERROR_STOP=1 -f 03_tests.sql
+psql -d olist -v ON_ERROR_STOP=1 -f 04_analysis.sql
+```
 
-   ```
-   mysql --local-infile=1 --default-character-set=utf8mb4 -u root -p
-   ```
-
-3. Run these lines. The first one lets MySQL read the CSV files. File 05 comes before 03 and 04 because both use its views.
-
-   ```sql
-   SET GLOBAL local_infile = 1;
-   source 01_schema.sql
-   source 02_load_clean.sql
-   source 05_views_functions.sql
-   source 03_tests.sql
-   source 04_analysis.sql
-   ```
-
-`01_schema.sql` deletes and recreates the `olist` database, so don't keep other work in it. Once the data is loaded, you can also open 03 and 04 in MySQL Workbench and run the questions one at a time.
+`01_schema.sql` drops and recreates the project's tables, so use a separate database.
 
 ## Definitions
 
@@ -82,7 +76,7 @@ RFM segments use `NTILE(5)` for recency and spend. Frequency uses the actual ord
 | Debit card | 1.5% | 1.4% |
 
 - Average credit-card installments rise from 1.7 on payments under R$50 to 7.8 on payments of R$1,000 or more.
-- 2,246 orders (2.3%) combine two or more payment methods.
+- 2,246 orders (2.3%) combine two payment methods, nearly always credit card and voucher.
 
 ### Delivery and satisfaction
 
@@ -119,8 +113,6 @@ All 21 integrity tests pass. They cover row counts, missing links between tables
 | Freight share is unrelated to review score | Rejected, but negligible: Spearman ρ = −0.026, p < 0.001 |
 | Delivery days are equal across states | Rejected: F = 783, p < 0.001; state explains 17% of the variation |
 
-Each test statistic is compared with its critical value for p = 0.001, because SQL has no built-in p-value function.
-
 ## Where the results differ from the brief
 
 | Brief | This analysis | Why |
@@ -129,8 +121,6 @@ Each test statistic is compared with its critical value for p = 0.001, because S
 | 12.1 days average delivery, SP 8.3 | 12.6 days, SP 8.8 | This analysis keeps part-days. The brief's figures are consistent with counting whole days only. |
 | 99,225 reviews | 99,224 | The file has 99,224 rows, as `DATA_PROFILE.md` also shows. |
 | Top 10% of sellers earn 67.5% | 67.6% | 10% of 3,095 sellers is not a whole number. `NTILE(10)` puts 310 in the top group. |
-
-The brief suggests some PostgreSQL features. This project uses plain SQL that runs in MySQL instead: `ROW_NUMBER()` replaces `DISTINCT ON` and `PERCENTILE_CONT`, and `LOAD DATA` replaces `\copy`. A MySQL function can return only one value, so `seller_scorecard(seller_id)` returns its four measures as one JSON object. A view with the same name lists all sellers.
 
 ## Recommendations
 
