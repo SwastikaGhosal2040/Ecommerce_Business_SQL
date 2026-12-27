@@ -1,12 +1,12 @@
 # Project Summary: E-commerce Business Analysis with SQL
 
 **Author:** Swastika Ghosal
-**Tool:** SQL (MySQL 8.0)
+**Tool:** PostgreSQL
 **Data:** Olist Brazilian E-commerce dataset: 99,441 orders placed between September 2016 and October 2018
 
 ## Objective
 
-Olist is an online marketplace that connects sellers with customers across Brazil. This project uses SQL to find out how the business is growing, who its customers are, how well it delivers, and where it can improve.
+Olist is an online marketplace that connects sellers with customers across Brazil. This project uses PostgreSQL to find out how the business is growing, who its customers are, how well it delivers, and where it can improve.
 
 ## Main finding
 
@@ -16,11 +16,11 @@ Olist grew quickly, but almost entirely by winning new customers. Revenue in Jan
 
 1. **Designed the database:** 9 related tables with primary and foreign keys.
 2. **Loaded and cleaned the data:** imported the CSV files, added 2 missing category translations, corrected misspelled column names and added indexes.
-3. **Created reusable objects:** the views `order_summary` (one row per order) and `seller_scorecard` (one row per seller), and the function `seller_scorecard(seller_id)` for a single seller.
+3. **Created reusable objects:** the view `order_summary` (one row per order) and the function `seller_scorecard(seller_id)`, which gives the results of one seller.
 4. **Tested the data:** all 21 integrity tests passed, and 3 statistical tests were run.
 5. **Answered 25 business questions** on sales, customers, payments, delivery and sellers.
 
-**SQL skills used:** joins, aggregation, `CASE`, subqueries, CTEs, window functions, views, a stored function, indexes, cohort analysis and RFM customer segmentation.
+**SQL skills used:** joins, aggregation, `CASE`, subqueries, CTEs, window functions, a view, a function, indexes, cohort analysis and RFM customer segmentation.
 
 ## Key results
 
