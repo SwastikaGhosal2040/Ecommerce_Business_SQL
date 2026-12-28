@@ -13,6 +13,7 @@ A PostgreSQL analysis of about 100,000 real, anonymised orders from Olist, a Bra
 | [05_views_functions.sql](05_views_functions.sql) | The `order_summary` view (one row per order) and the `seller_scorecard(seller_id)` function |
 | [03_tests.sql](03_tests.sql) | 21 integrity tests and 3 statistical tests |
 | [04_analysis.sql](04_analysis.sql) | 25 business questions (CTEs, window functions, cohorts, RFM) |
+| [ANSWERS.md](ANSWERS.md) | Written answers to all 25 business questions |
 | [PROJECT_BRIEF.md](PROJECT_BRIEF.md) | The original project brief |
 | [PROJECT_SUMMARY.md](PROJECT_SUMMARY.md) | One-page summary of the project and its results |
 | [DATA_PROFILE.md](DATA_PROFILE.md) | Column-by-column profile of the source files |
